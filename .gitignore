@@ -1,0 +1,12 @@
+# .NET
+bin/
+obj/
+*.user
+
+# Node
+node_modules/
+dist/
+
+# Secrets never go to git
+appsettings.Development.json
+.env
