@@ -43,7 +43,7 @@ public class Movement
     public string? FromLocation { get; set; }
     public string? ToLocation { get; set; }
     public string? Reference { get; set; }
-    public string PerformedBy { get; set; } = "";
+    public string PerformedBy { get; set; } = "";   // full name of the staff member
 }
 
 public class MovementSummary
@@ -87,7 +87,6 @@ public class ReceiveRequest
     public int LocationId { get; set; }
     public int Quantity { get; set; }
     public string? Reference { get; set; }
-    public string PerformedBy { get; set; } = "";
 }
 
 public class TransferRequest
@@ -96,7 +95,6 @@ public class TransferRequest
     public int FromLocationId { get; set; }
     public int ToLocationId { get; set; }
     public int Quantity { get; set; }
-    public string PerformedBy { get; set; } = "";
 }
 
 public class AdjustRequest
@@ -105,7 +103,6 @@ public class AdjustRequest
     public int LocationId { get; set; }
     public int NewQuantity { get; set; }
     public string? Reason { get; set; }
-    public string PerformedBy { get; set; } = "";
 }
 
 public class OrderLineRequest
@@ -118,11 +115,20 @@ public class OrderLineRequest
 public class CreateOrderRequest
 {
     public int CustomerId { get; set; }
-    public string CreatedBy { get; set; } = "";
     public List<OrderLineRequest> Lines { get; set; } = new();
 }
 
-public class StaffRequest
+// ---------- Sign-in ----------
+
+public class LoginRequest
 {
-    public string PerformedBy { get; set; } = "";
+    public string Username { get; set; } = "";
+    public string Password { get; set; } = "";
+}
+
+// The signed-in person. Never contains the password or its hash.
+public class StaffUser
+{
+    public int StaffId { get; set; }
+    public string FullName { get; set; } = "";
 }

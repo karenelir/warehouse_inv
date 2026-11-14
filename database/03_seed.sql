@@ -1,6 +1,6 @@
 /* =====================================================================
    03_seed.sql  -  Test data
-     8 categories, 500 products, 200 locations, 200 customers,
+     8 categories, 7 staff, 500 products, 200 locations, 200 customers,
      300,000+ stock movements (the large table), ~2,000 stock rows,
      40 customer orders created through the real procedures.
    The stock levels are COMPUTED from the movements, so the history and
@@ -22,6 +22,15 @@ GO
 INSERT INTO dbo.Category (Name)
 VALUES ('Electronics'), ('Tools'), ('Kitchen'), ('Office'),
        ('Garden'), ('Sports'), ('Toys'), ('Automotive');
+
+/* ---------- Staff ----------------------------------------------------
+   StaffID 1 is a technical account used for opening balances; it is not
+   active, so nobody can sign in with it. The six others get their
+   password in 05_security.sql. No password is written in this file.     */
+INSERT INTO dbo.Staff (Username, FullName, IsActive)
+VALUES ('system', N'System', 0),
+       ('maya',  N'Maya Haddad', 1), ('karim', N'Karim Saad', 1), ('lea',  N'Lea Khoury', 1),
+       ('omar',  N'Omar Nassar', 1), ('nour',  N'Nour Aoun', 1),  ('sami', N'Sami Daher', 1);
 
 /* ---------- A list of numbers 1..300000 (used to generate rows) ------ */
 CREATE TABLE #Numbers (n INT NOT NULL PRIMARY KEY);
@@ -109,11 +118,11 @@ CREATE TABLE #Move
     ToLocationID   INT NULL,
     MovementDate   DATETIME2(0) NOT NULL,
     Reference      VARCHAR(40) NULL,
-    PerformedBy    NVARCHAR(50) NOT NULL
+    StaffID        INT NOT NULL
 );
 
 INSERT INTO #Move (ProductID, MovementType, Quantity, FromLocationID, ToLocationID,
-                   MovementDate, Reference, PerformedBy)
+                   MovementDate, Reference, StaffID)
 SELECT
     r.ProductID,
     t.MovementType,
@@ -133,7 +142,7 @@ SELECT
     CASE t.MovementType WHEN 'RECEIVE' THEN CONCAT('PO-', 10000 + r.n % 9000)
                         WHEN 'PICK'    THEN CONCAT('SO-', 50000 + r.n % 40000)
                         WHEN 'ADJUST'  THEN 'Cycle count' END,
-    CHOOSE(r.n % 6 + 1, 'Maya', 'Karim', 'Lea', 'Omar', 'Nour', 'Sami')
+    r.n % 6 + 2                         -- staff 2..7 (1 is the System account)
 FROM #Raw AS r
 CROSS APPLY (SELECT CASE WHEN r.TypeRoll < 11 THEN 'RECEIVE'
                          WHEN r.TypeRoll < 85 THEN 'PICK'
@@ -157,9 +166,9 @@ FROM (
 GROUP BY ProductID, LocationID;
 
 INSERT INTO #Move (ProductID, MovementType, Quantity, FromLocationID, ToLocationID,
-                   MovementDate, Reference, PerformedBy)
+                   MovementDate, Reference, StaffID)
 SELECT ProductID, 'ADJUST', -Net, NULL, LocationID,
-       DATEADD(DAY, -731, SYSDATETIME()), 'Opening balance', 'System'
+       DATEADD(DAY, -731, SYSDATETIME()), 'Opening balance', 1
 FROM #Net
 WHERE Net < 0;
 
@@ -168,9 +177,9 @@ UPDATE #Net SET Net = 0 WHERE Net < 0;
 /* ---------- Load the real tables ------------------------------------ */
 -- Inserted in date order, so MovementID grows with time like in real life.
 INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, ToLocationID,
-                               MovementDate, Reference, PerformedBy)
+                               MovementDate, Reference, StaffID)
 SELECT ProductID, MovementType, Quantity, FromLocationID, ToLocationID,
-       MovementDate, Reference, PerformedBy
+       MovementDate, Reference, StaffID
 FROM #Move
 ORDER BY MovementDate;
 
@@ -197,9 +206,9 @@ BEGIN
     SET @CustomerID = ABS(CHECKSUM(NEWID())) % 200 + 1;
 
     EXEC dbo.usp_CreateOrder @CustomerID = @CustomerID, @LinesJson = @Json,
-                             @CreatedBy = N'Maya', @OrderID = @OrderID OUTPUT;
+                             @StaffID = 2, @OrderID = @OrderID OUTPUT;
 
-    IF @i <= 25      EXEC dbo.usp_ShipOrder   @OrderID = @OrderID, @PerformedBy = N'Karim';
+    IF @i <= 25      EXEC dbo.usp_ShipOrder   @OrderID = @OrderID, @StaffID = 3;
     ELSE IF @i <= 30 EXEC dbo.usp_CancelOrder @OrderID = @OrderID;
 
     SET @i += 1;

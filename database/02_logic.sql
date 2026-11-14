@@ -50,7 +50,7 @@ CREATE OR ALTER PROCEDURE dbo.usp_ReceiveStock
     @LocationID  INT,
     @Quantity    INT,
     @Reference   VARCHAR(40),
-    @PerformedBy NVARCHAR(50)
+    @StaffID INT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -72,8 +72,8 @@ BEGIN
             INSERT INTO dbo.Stock (ProductID, LocationID, QtyOnHand)
             VALUES (@ProductID, @LocationID, @Quantity);
 
-        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, ToLocationID, Reference, PerformedBy)
-        VALUES (@ProductID, 'RECEIVE', @Quantity, @LocationID, @Reference, @PerformedBy);
+        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, ToLocationID, Reference, StaffID)
+        VALUES (@ProductID, 'RECEIVE', @Quantity, @LocationID, @Reference, @StaffID);
 
         COMMIT TRANSACTION;
     END TRY
@@ -94,7 +94,7 @@ CREATE OR ALTER PROCEDURE dbo.usp_TransferStock
     @FromLocationID INT,
     @ToLocationID   INT,
     @Quantity       INT,
-    @PerformedBy    NVARCHAR(50)
+    @StaffID INT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -129,8 +129,8 @@ BEGIN
             VALUES (@ProductID, @ToLocationID, @Quantity);
 
         -- Step 3: history.
-        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, ToLocationID, PerformedBy)
-        VALUES (@ProductID, 'TRANSFER', @Quantity, @FromLocationID, @ToLocationID, @PerformedBy);
+        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, ToLocationID, StaffID)
+        VALUES (@ProductID, 'TRANSFER', @Quantity, @FromLocationID, @ToLocationID, @StaffID);
 
         COMMIT TRANSACTION;
     END TRY
@@ -151,7 +151,7 @@ CREATE OR ALTER PROCEDURE dbo.usp_AdjustStock
     @LocationID  INT,
     @NewQuantity INT,
     @Reason      VARCHAR(40),
-    @PerformedBy NVARCHAR(50)
+    @StaffID INT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -183,11 +183,11 @@ BEGIN
         WHERE ProductID = @ProductID AND LocationID = @LocationID;
 
         -- An increase is written as "To", a decrease as "From".
-        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, ToLocationID, Reference, PerformedBy)
+        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, ToLocationID, Reference, StaffID)
         VALUES (@ProductID, 'ADJUST', ABS(@NewQuantity - @OldQuantity),
                 CASE WHEN @NewQuantity < @OldQuantity THEN @LocationID END,
                 CASE WHEN @NewQuantity > @OldQuantity THEN @LocationID END,
-                @Reason, @PerformedBy);
+                @Reason, @StaffID);
 
         COMMIT TRANSACTION;
     END TRY
@@ -209,7 +209,7 @@ GO
 CREATE OR ALTER PROCEDURE dbo.usp_CreateOrder
     @CustomerID INT,
     @LinesJson  NVARCHAR(MAX),
-    @CreatedBy  NVARCHAR(50),
+    @StaffID INT,
     @OrderID    INT OUTPUT
 AS
 BEGIN
@@ -257,8 +257,8 @@ BEGIN
             THROW 50021, 'Not enough available stock for at least one line. Nothing was reserved.', 1;
 
         -- Step 2: order header.
-        INSERT INTO dbo.CustomerOrder (CustomerID, CreatedBy)
-        VALUES (@CustomerID, @CreatedBy);
+        INSERT INTO dbo.CustomerOrder (CustomerID, StaffID)
+        VALUES (@CustomerID, @StaffID);
 
         SET @OrderID = SCOPE_IDENTITY();
 
@@ -283,7 +283,7 @@ GO
    --------------------------------------------------------------------- */
 CREATE OR ALTER PROCEDURE dbo.usp_ShipOrder
     @OrderID     INT,
-    @PerformedBy NVARCHAR(50)
+    @StaffID INT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -310,8 +310,8 @@ BEGIN
           ON ol.ProductID = s.ProductID AND ol.LocationID = s.LocationID
         WHERE ol.OrderID = @OrderID;
 
-        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, Reference, PerformedBy)
-        SELECT ProductID, 'PICK', Quantity, LocationID, CONCAT('ORDER-', @OrderID), @PerformedBy
+        INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, Reference, StaffID)
+        SELECT ProductID, 'PICK', Quantity, LocationID, CONCAT('ORDER-', @OrderID), @StaffID
         FROM dbo.OrderLine
         WHERE OrderID = @OrderID;
 
@@ -361,5 +361,72 @@ BEGIN
 END;
 GO
 
-PRINT 'Function, trigger and procedures created.';
+/* =====================================================================
+   SIGN-IN
+   ===================================================================== */
+
+/* ---------------------------------------------------------------------
+   FUNCTION  fn_HashPassword
+   Returns SHA2-256 of (salt + password): 32 bytes.
+   A hash cannot be turned back into the password. The salt makes two
+   people with the same password get two different hashes.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER FUNCTION dbo.fn_HashPassword (@Password NVARCHAR(100), @Salt VARBINARY(16))
+RETURNS VARBINARY(32)
+AS
+BEGIN
+    RETURN HASHBYTES('SHA2_256', @Salt + CAST(@Password AS VARBINARY(200)));
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   PROCEDURE  usp_SetStaffPassword   (administrators only)
+   Creates a new random salt and stores the hash of the new password.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER PROCEDURE dbo.usp_SetStaffPassword
+    @Username    VARCHAR(30),
+    @NewPassword NVARCHAR(100)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF @NewPassword IS NULL OR LEN(@NewPassword) < 8
+        THROW 50040, 'The password must have at least 8 characters.', 1;
+
+    DECLARE @Salt VARBINARY(16) = CRYPT_GEN_RANDOM(16);   -- 16 random bytes
+
+    UPDATE dbo.Staff
+    SET PasswordSalt = @Salt,
+        PasswordHash = dbo.fn_HashPassword(@NewPassword, @Salt)
+    WHERE Username = @Username;
+
+    IF @@ROWCOUNT = 0
+        THROW 50041, 'Unknown username.', 1;
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   PROCEDURE  usp_Login
+   Returns one row (StaffID, FullName) if the username and password are
+   correct, and no row otherwise. The typed password is hashed with the
+   salt of that user and compared with the stored hash.
+   The application has no right to read the Staff password columns: this
+   procedure is its only way to check a password.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER PROCEDURE dbo.usp_Login
+    @Username VARCHAR(30),
+    @Password NVARCHAR(100)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT StaffID, FullName
+    FROM dbo.Staff
+    WHERE Username = @Username
+      AND IsActive = 1
+      AND PasswordHash = dbo.fn_HashPassword(@Password, PasswordSalt);
+END;
+GO
+
+PRINT 'Functions, trigger and procedures created.';
 GO

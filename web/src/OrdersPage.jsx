@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { fetchData, postData } from './api.js'
 
-export default function OrdersPage({ staff, cart, setCart, notify }) {
+export default function OrdersPage({ cart, setCart, notify }) {
   const [orders, setOrders] = useState([])
   const [customers, setCustomers] = useState([])
   const [customerId, setCustomerId] = useState('')
@@ -31,7 +31,6 @@ export default function OrdersPage({ staff, cart, setCart, notify }) {
     try {
       const result = await postData('/orders', {
         customerId: Number(customerId),
-        createdBy: staff,
         lines: cart.map(l => ({ productId: l.productId, locationId: l.locationId, quantity: l.quantity })),
       })
       notify(result.message)
@@ -44,7 +43,7 @@ export default function OrdersPage({ staff, cart, setCart, notify }) {
 
   async function changeOrder(orderId, action) {
     try {
-      const result = await postData(`/orders/${orderId}/${action}`, { performedBy: staff })
+      const result = await postData(`/orders/${orderId}/${action}`)
       notify(result.message)
       loadOrders()
     } catch (err) {
@@ -68,12 +67,12 @@ export default function OrdersPage({ staff, cart, setCart, notify }) {
   const cartTotal = cart.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0)
 
   return (
-    <div className="columns">
+    <div className="columns orders-layout">
       <section>
         <h2>New order</h2>
         {cart.length === 0 && (
-          <p className="muted">
-            Empty. On the Products page, select a product and press "Add" next to a location.
+          <p className="empty">
+            No lines yet. On the Products page, select a product and press "Add" next to a location.
           </p>
         )}
         {cart.length > 0 && (
@@ -136,8 +135,10 @@ export default function OrdersPage({ staff, cart, setCart, notify }) {
             <option value="CANCELLED">CANCELLED</option>
           </select>
           <button onClick={loadOrders}>Refresh</button>
+          <span className="count">{orders.length} orders</span>
         </div>
 
+        <div className="table-scroll">
         <table>
           <thead>
             <tr>
@@ -162,6 +163,7 @@ export default function OrdersPage({ staff, cart, setCart, notify }) {
             ))}
           </tbody>
         </table>
+        </div>
       </section>
     </div>
   )
@@ -177,7 +179,7 @@ function OrderRows({ order, isOpen, lines, toggleLines, changeOrder }) {
             {order.orderId}
           </button>
         </td>
-        <td>{new Date(order.orderDate).toLocaleString()}</td>
+        <td>{new Date(order.orderDate).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</td>
         <td>{order.customerName}</td>
         <td className="num">{order.total.toFixed(2)}</td>
         <td>
@@ -186,8 +188,8 @@ function OrderRows({ order, isOpen, lines, toggleLines, changeOrder }) {
         <td>
           {order.status === 'RESERVED' && (
             <>
-              <button onClick={() => changeOrder(order.orderId, 'ship')}>Ship</button>{' '}
-              <button onClick={() => changeOrder(order.orderId, 'cancel')}>Cancel</button>
+              <button className="primary" onClick={() => changeOrder(order.orderId, 'ship')}>Ship</button>{' '}
+              <button className="danger" onClick={() => changeOrder(order.orderId, 'cancel')}>Cancel</button>
             </>
           )}
         </td>

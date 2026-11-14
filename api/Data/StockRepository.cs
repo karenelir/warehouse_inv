@@ -77,9 +77,10 @@ public class StockRepository
             SELECT TOP (50)
                    m.MovementID, m.MovementDate, m.MovementType, m.Quantity,
                    p.SKU, p.Name, lf.Code AS FromLocation, lt.Code AS ToLocation,
-                   m.Reference, m.PerformedBy
+                   m.Reference, st.FullName
             FROM dbo.StockMovement AS m
             JOIN dbo.Product AS p ON p.ProductID = m.ProductID
+            JOIN dbo.Staff AS st ON st.StaffID = m.StaffID
             LEFT JOIN dbo.Location AS lf ON lf.LocationID = m.FromLocationID
             LEFT JOIN dbo.Location AS lt ON lt.LocationID = m.ToLocationID
             WHERE 1 = 1";
@@ -144,9 +145,10 @@ public class StockRepository
 
     // ----------------------------------------------------------- writes
     // Every change goes through a stored procedure. The transaction and
-    // the rules are in the database, not here.
+    // the rules are in the database, not here. staffId is the signed-in user:
+    // it comes from the login cookie, never from the request body.
 
-    public void Receive(ReceiveRequest r)
+    public void Receive(ReceiveRequest r, int staffId)
     {
         using SqlConnection con = _db.Open();
         using var cmd = new SqlCommand("dbo.usp_ReceiveStock", con);
@@ -155,11 +157,11 @@ public class StockRepository
         cmd.Parameters.Add("@LocationID", SqlDbType.Int).Value = r.LocationId;
         cmd.Parameters.Add("@Quantity", SqlDbType.Int).Value = r.Quantity;
         cmd.Parameters.Add("@Reference", SqlDbType.VarChar, 40).Value = (object?)r.Reference ?? DBNull.Value;
-        cmd.Parameters.Add("@PerformedBy", SqlDbType.NVarChar, 50).Value = r.PerformedBy;
+        cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
         cmd.ExecuteNonQuery();
     }
 
-    public void Transfer(TransferRequest r)
+    public void Transfer(TransferRequest r, int staffId)
     {
         using SqlConnection con = _db.Open();
         using var cmd = new SqlCommand("dbo.usp_TransferStock", con);
@@ -168,11 +170,11 @@ public class StockRepository
         cmd.Parameters.Add("@FromLocationID", SqlDbType.Int).Value = r.FromLocationId;
         cmd.Parameters.Add("@ToLocationID", SqlDbType.Int).Value = r.ToLocationId;
         cmd.Parameters.Add("@Quantity", SqlDbType.Int).Value = r.Quantity;
-        cmd.Parameters.Add("@PerformedBy", SqlDbType.NVarChar, 50).Value = r.PerformedBy;
+        cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
         cmd.ExecuteNonQuery();
     }
 
-    public void Adjust(AdjustRequest r)
+    public void Adjust(AdjustRequest r, int staffId)
     {
         using SqlConnection con = _db.Open();
         using var cmd = new SqlCommand("dbo.usp_AdjustStock", con);
@@ -181,7 +183,7 @@ public class StockRepository
         cmd.Parameters.Add("@LocationID", SqlDbType.Int).Value = r.LocationId;
         cmd.Parameters.Add("@NewQuantity", SqlDbType.Int).Value = r.NewQuantity;
         cmd.Parameters.Add("@Reason", SqlDbType.VarChar, 40).Value = (object?)r.Reason ?? DBNull.Value;
-        cmd.Parameters.Add("@PerformedBy", SqlDbType.NVarChar, 50).Value = r.PerformedBy;
+        cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
         cmd.ExecuteNonQuery();
     }
 }

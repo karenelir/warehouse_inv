@@ -1,18 +1,46 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { fetchData, postData } from './api.js'
+import LoginPage from './LoginPage.jsx'
 import ProductsPage from './ProductsPage.jsx'
 import MovementsPage from './MovementsPage.jsx'
 import OrdersPage from './OrdersPage.jsx'
 
 export default function App() {
+  const [user, setUser] = useState(null)                // signed-in staff: { staffId, fullName }
+  const [checking, setChecking] = useState(true)        // true while we ask the API "who am I?"
   const [page, setPage] = useState('products')
-  const [staff, setStaff] = useState('Maya')            // who is using the app
   const [product, setProduct] = useState(null)          // product selected on the Products page
   const [cart, setCart] = useState([])                  // lines of the order being prepared
   const [message, setMessage] = useState(null)          // { text, isError }
 
-  // Shows a green (ok) or red (error) banner at the top.
+  // When the page opens (or is refreshed): if the browser still has a valid
+  // login cookie, the API tells us who we are and we skip the login page.
+  useEffect(() => {
+    fetchData('/auth/me')
+      .then(setUser)
+      .catch(() => setUser(null))        // 401 = not signed in
+      .finally(() => setChecking(false))
+  }, [])
+
+  // Shows a green (ok) or red (error) notification in the top-right corner.
   function notify(text, isError = false) {
     setMessage({ text, isError })
+  }
+
+  // The notification disappears by itself after 5 seconds.
+  useEffect(() => {
+    if (!message) return
+    const timer = setTimeout(() => setMessage(null), 5000)
+    return () => clearTimeout(timer)   // cancel the timer if a new message arrives first
+  }, [message])
+
+  async function signOut() {
+    await postData('/auth/logout')     // the API deletes the cookie
+    setUser(null)
+    setCart([])
+    setProduct(null)
+    setMessage(null)
+    setPage('products')
   }
 
   function addToCart(line) {
@@ -26,10 +54,15 @@ export default function App() {
     notify(`Added ${line.quantity} x ${line.sku} to the order (see Orders tab).`)
   }
 
+  if (checking) return null                               // avoid a flash of the login page
+  if (!user) return <LoginPage onLogin={setUser} />
+
   return (
     <div className="app">
       <header>
-        <h1>Warehouse Inventory</h1>
+        <h1>
+          Warehouse <span>Inventory</span>
+        </h1>
         <nav>
           <button className={page === 'products' ? 'active' : ''} onClick={() => setPage('products')}>
             Products &amp; Stock
@@ -41,14 +74,17 @@ export default function App() {
             Orders {cart.length > 0 && <span className="badge">{cart.length}</span>}
           </button>
         </nav>
-        <label className="staff">
-          Staff
-          <input value={staff} onChange={e => setStaff(e.target.value)} maxLength={50} />
-        </label>
+        <div className="user">
+          <span className="avatar">{user.fullName[0]}</span>
+          <span className="user-name">{user.fullName}</span>
+          <button className="signout" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
       </header>
 
       {message && (
-        <div className={message.isError ? 'banner error' : 'banner ok'} onClick={() => setMessage(null)}>
+        <div className={message.isError ? 'toast error' : 'toast ok'} onClick={() => setMessage(null)}>
           {message.text}
         </div>
       )}
@@ -56,7 +92,6 @@ export default function App() {
       <main>
         {page === 'products' && (
           <ProductsPage
-            staff={staff}
             product={product}
             setProduct={setProduct}
             addToCart={addToCart}
@@ -65,7 +100,7 @@ export default function App() {
           />
         )}
         {page === 'movements' && <MovementsPage product={product} setProduct={setProduct} notify={notify} />}
-        {page === 'orders' && <OrdersPage staff={staff} cart={cart} setCart={setCart} notify={notify} />}
+        {page === 'orders' && <OrdersPage cart={cart} setCart={setCart} notify={notify} />}
       </main>
     </div>
   )

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { fetchData, postData } from './api.js'
 
-export default function ProductsPage({ staff, product, setProduct, addToCart, notify, showMovements }) {
+export default function ProductsPage({ product, setProduct, addToCart, notify, showMovements }) {
   const [products, setProducts] = useState([])
   const [search, setSearch] = useState('')
   const [lowStockOnly, setLowStockOnly] = useState(false)
@@ -46,7 +46,7 @@ export default function ProductsPage({ staff, product, setProduct, addToCart, no
   // After a stock operation: show the message and reload both tables.
   async function runOperation(path, body) {
     try {
-      const result = await postData(path, { ...body, productId: product.productId, performedBy: staff })
+      const result = await postData(path, { ...body, productId: product.productId })
       notify(result.message)
       loadStock(product.productId)
       loadProducts()
@@ -71,8 +71,10 @@ export default function ProductsPage({ staff, product, setProduct, addToCart, no
             <input type="checkbox" checked={lowStockOnly} onChange={e => setLowStockOnly(e.target.checked)} />
             Low stock only
           </label>
+          <span className="count">{products.length} products</span>
         </form>
 
+        <div className="table-scroll">
         <table>
           <thead>
             <tr>
@@ -106,20 +108,25 @@ export default function ProductsPage({ staff, product, setProduct, addToCart, no
             ))}
           </tbody>
         </table>
-        {products.length === 0 && <p className="muted">No product found.</p>}
+        {products.length === 0 && <p className="empty">No product found.</p>}
+        </div>
       </section>
 
       <section>
-        {!product && <p className="muted">Click a product to see where it is stored.</p>}
+        {!product && <p className="empty">Select a product to see where it is stored.</p>}
         {product && (
           <>
             <h2>
               {product.sku} - {product.name}
             </h2>
-            <button className="link" onClick={showMovements}>
-              View movement history
-            </button>
+            <p className="subtitle">
+              {product.category} · {product.unitPrice.toFixed(2)} per unit · reorder below {product.reorderLevel} ·{' '}
+              <button className="link" onClick={showMovements}>
+                movement history
+              </button>
+            </p>
 
+            <div className="table-scroll">
             <table>
               <thead>
                 <tr>
@@ -136,6 +143,7 @@ export default function ProductsPage({ staff, product, setProduct, addToCart, no
                 ))}
               </tbody>
             </table>
+            </div>
 
             <ReceiveForm locations={locations} run={runOperation} />
             <TransferForm stock={stock} locations={locations} run={runOperation} />

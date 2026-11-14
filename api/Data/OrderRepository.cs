@@ -38,10 +38,11 @@ public class OrderRepository
     {
         string sql = @"
             SELECT TOP (100)
-                   o.OrderID, o.OrderDate, o.Status, c.Name, o.CreatedBy,
+                   o.OrderID, o.OrderDate, o.Status, c.Name, st.FullName,
                    t.LineCount, t.Total
             FROM dbo.CustomerOrder AS o
             JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
+            JOIN dbo.Staff AS st ON st.StaffID = o.StaffID
             CROSS APPLY (SELECT COUNT(*) AS LineCount,
                                 ISNULL(SUM(ol.Quantity * ol.UnitPrice), 0) AS Total
                          FROM dbo.OrderLine AS ol
@@ -106,7 +107,7 @@ public class OrderRepository
     // Creates the order and reserves the stock in ONE call, so the whole
     // thing is one transaction inside usp_CreateOrder.
     // Returns the new order number.
-    public int CreateOrder(CreateOrderRequest r)
+    public int CreateOrder(CreateOrderRequest r, int staffId)
     {
         // The lines are sent as a JSON text, e.g.
         // [{"productId":12,"locationId":85,"quantity":3}]
@@ -118,7 +119,7 @@ public class OrderRepository
         cmd.CommandType = CommandType.StoredProcedure;
         cmd.Parameters.Add("@CustomerID", SqlDbType.Int).Value = r.CustomerId;
         cmd.Parameters.Add("@LinesJson", SqlDbType.NVarChar, -1).Value = linesJson;   // -1 = NVARCHAR(MAX)
-        cmd.Parameters.Add("@CreatedBy", SqlDbType.NVarChar, 50).Value = r.CreatedBy;
+        cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
 
         // OUTPUT parameter: the procedure writes the new OrderID into it.
         SqlParameter orderId = cmd.Parameters.Add("@OrderID", SqlDbType.Int);
@@ -128,13 +129,13 @@ public class OrderRepository
         return (int)orderId.Value;
     }
 
-    public void ShipOrder(int orderId, string performedBy)
+    public void ShipOrder(int orderId, int staffId)
     {
         using SqlConnection con = _db.Open();
         using var cmd = new SqlCommand("dbo.usp_ShipOrder", con);
         cmd.CommandType = CommandType.StoredProcedure;
         cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
-        cmd.Parameters.Add("@PerformedBy", SqlDbType.NVarChar, 50).Value = performedBy;
+        cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
         cmd.ExecuteNonQuery();
     }
 

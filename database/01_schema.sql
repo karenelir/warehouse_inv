@@ -20,7 +20,25 @@ DROP TABLE IF EXISTS dbo.Stock;
 DROP TABLE IF EXISTS dbo.Location;
 DROP TABLE IF EXISTS dbo.Product;
 DROP TABLE IF EXISTS dbo.Category;
+DROP TABLE IF EXISTS dbo.Staff;
 GO
+
+/* ---------- Staff (the people who sign in to the application) --------
+   The password itself is never stored. We store:
+     PasswordSalt = 16 random bytes, different for every person
+     PasswordHash = SHA2-256 of (salt + password)   (see fn_HashPassword)
+   Both are NULL until a password is set: such an account cannot sign in. */
+CREATE TABLE dbo.Staff
+(
+    StaffID       INT IDENTITY(1,1) NOT NULL,
+    Username      VARCHAR(30)       NOT NULL,
+    FullName      NVARCHAR(50)      NOT NULL,
+    PasswordSalt  VARBINARY(16)     NULL,
+    PasswordHash  VARBINARY(32)     NULL,
+    IsActive      BIT               NOT NULL CONSTRAINT DF_Staff_Active DEFAULT (1),
+    CONSTRAINT PK_Staff PRIMARY KEY (StaffID),
+    CONSTRAINT UQ_Staff_Username UNIQUE (Username)
+);
 
 /* ---------- Category ------------------------------------------------ */
 CREATE TABLE dbo.Category
@@ -95,8 +113,9 @@ CREATE TABLE dbo.StockMovement
     ToLocationID    INT           NULL,
     MovementDate    DATETIME2(0)  NOT NULL CONSTRAINT DF_Movement_Date DEFAULT (SYSDATETIME()),
     Reference       VARCHAR(40)   NULL,      -- supplier note, order number, reason...
-    PerformedBy     NVARCHAR(50)  NOT NULL,
+    StaffID         INT           NOT NULL,  -- who did it (the signed-in user)
     CONSTRAINT PK_StockMovement PRIMARY KEY (MovementID),
+    CONSTRAINT FK_Movement_Staff   FOREIGN KEY (StaffID)        REFERENCES dbo.Staff (StaffID),
     CONSTRAINT FK_Movement_Product FOREIGN KEY (ProductID)      REFERENCES dbo.Product (ProductID),
     CONSTRAINT FK_Movement_From    FOREIGN KEY (FromLocationID) REFERENCES dbo.Location (LocationID),
     CONSTRAINT FK_Movement_To      FOREIGN KEY (ToLocationID)   REFERENCES dbo.Location (LocationID),
@@ -133,8 +152,9 @@ CREATE TABLE dbo.CustomerOrder
     CustomerID  INT           NOT NULL,
     OrderDate   DATETIME2(0)  NOT NULL CONSTRAINT DF_Order_Date   DEFAULT (SYSDATETIME()),
     Status      VARCHAR(10)   NOT NULL CONSTRAINT DF_Order_Status DEFAULT ('RESERVED'),
-    CreatedBy   NVARCHAR(50)  NOT NULL,
+    StaffID     INT           NOT NULL,   -- who created the order
     CONSTRAINT PK_CustomerOrder PRIMARY KEY (OrderID),
+    CONSTRAINT FK_Order_Staff    FOREIGN KEY (StaffID)    REFERENCES dbo.Staff (StaffID),
     CONSTRAINT FK_Order_Customer FOREIGN KEY (CustomerID) REFERENCES dbo.Customer (CustomerID),
     CONSTRAINT CK_Order_Status CHECK (Status IN ('RESERVED','SHIPPED','CANCELLED'))
 );

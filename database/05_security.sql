@@ -1,19 +1,26 @@
 /* =====================================================================
    05_security.sql  -  Least-privilege login for the application
-   The password is NOT written in this file. Pass it on the command line:
+   No password is written in this file. Pass both on the command line:
 
-     sqlcmd -S localhost -E -C -i database\05_security.sql -v AppPassword="YourStrongPassword"
+     sqlcmd -S localhost -E -C -i database\05_security.sql -v AppPassword="..." StaffPassword="..."
 
-   (In SSMS: Query menu -> SQLCMD Mode, and add on the first line
-        :setvar AppPassword "YourStrongPassword"
+     AppPassword   = password of the SQL Server login used by the API
+     StaffPassword = sign-in password given to the sample staff accounts
+                     (maya, karim, lea, omar, nour, sami)
+
+   (In SSMS: Query menu -> SQLCMD Mode, and add at the top
+        :setvar AppPassword "..."
+        :setvar StaffPassword "..."
     without saving the file.)
 
    What warehouse_app can do:
      - SELECT on the tables the screens read
+     - SELECT on Staff: only the StaffID and FullName columns
      - EXECUTE the stored procedures and the function
    What it cannot do:
      - INSERT / UPDATE / DELETE directly on any table
      - create, alter or drop anything
+     - read the password salt / hash of the staff, or set a password
    Stock can therefore only change through the procedures, which contain
    the rules and the transactions.
    ===================================================================== */
@@ -52,6 +59,10 @@ GRANT SELECT ON dbo.Customer      TO warehouse_app_role;
 GRANT SELECT ON dbo.CustomerOrder TO warehouse_app_role;
 GRANT SELECT ON dbo.OrderLine     TO warehouse_app_role;
 
+-- Staff: column-level permission. The names can be shown on screen, the
+-- password columns stay unreadable for the application.
+GRANT SELECT ON dbo.Staff (StaffID, FullName) TO warehouse_app_role;
+
 -- Write: only through the procedures
 GRANT EXECUTE ON dbo.usp_ReceiveStock  TO warehouse_app_role;
 GRANT EXECUTE ON dbo.usp_TransferStock TO warehouse_app_role;
@@ -60,7 +71,31 @@ GRANT EXECUTE ON dbo.usp_CreateOrder   TO warehouse_app_role;
 GRANT EXECUTE ON dbo.usp_ShipOrder     TO warehouse_app_role;
 GRANT EXECUTE ON dbo.usp_CancelOrder   TO warehouse_app_role;
 GRANT EXECUTE ON dbo.fn_AvailableQty   TO warehouse_app_role;
+GRANT EXECUTE ON dbo.usp_Login         TO warehouse_app_role;
+-- not granted on purpose: usp_SetStaffPassword and fn_HashPassword
 GO
 
 PRINT 'Login warehouse_app ready.';
+GO
+
+/* ---------- Sign-in password of the sample staff accounts ------------ */
+DECLARE @Username VARCHAR(30);
+
+DECLARE staff_cursor CURSOR LOCAL FAST_FORWARD FOR
+    SELECT Username FROM dbo.Staff WHERE IsActive = 1;
+
+OPEN staff_cursor;
+FETCH NEXT FROM staff_cursor INTO @Username;
+
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    -- each account gets its own random salt, so the stored hashes all differ
+    EXEC dbo.usp_SetStaffPassword @Username = @Username, @NewPassword = N'$(StaffPassword)';
+    FETCH NEXT FROM staff_cursor INTO @Username;
+END;
+
+CLOSE staff_cursor;
+DEALLOCATE staff_cursor;
+
+PRINT 'Staff passwords set.';
 GO

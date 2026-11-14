@@ -21,7 +21,7 @@ GO
 DROP INDEX IF EXISTS IX_StockMovement_Product_Date ON dbo.StockMovement;
 CREATE NONCLUSTERED INDEX IX_StockMovement_Product_Date
 ON dbo.StockMovement (ProductID, MovementDate DESC)
-INCLUDE (MovementType, Quantity, FromLocationID, ToLocationID, Reference, PerformedBy);
+INCLUDE (MovementType, Quantity, FromLocationID, ToLocationID, Reference, StaffID);
 
 -- Q2: range on MovementDate. Only the last 30 days are read, and the two
 -- columns needed for the totals are included.
@@ -56,7 +56,7 @@ DECLARE @ProductID INT = 42;
 
 SELECT TOP (50)
        m.MovementID, m.MovementDate, m.MovementType, m.Quantity,
-       m.FromLocationID, m.ToLocationID, m.Reference, m.PerformedBy
+       m.FromLocationID, m.ToLocationID, m.Reference, m.StaffID
 FROM dbo.StockMovement AS m
 WHERE m.ProductID = @ProductID
 ORDER BY m.MovementDate DESC;

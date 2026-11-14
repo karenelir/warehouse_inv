@@ -11,16 +11,37 @@ builder.Services.AddSingleton<Db>();
 builder.Services.AddSingleton<ProductRepository>();
 builder.Services.AddSingleton<StockRepository>();
 builder.Services.AddSingleton<OrderRepository>();
+builder.Services.AddSingleton<StaffRepository>();
+
+// Sign-in with a cookie. After a successful login the browser holds an
+// encrypted cookie that proves who the user is.
+builder.Services.AddAuthentication("Cookies").AddCookie("Cookies", options =>
+{
+    options.Cookie.Name = "warehouse_auth";
+    options.Cookie.HttpOnly = true;                    // JavaScript cannot read it
+    options.ExpireTimeSpan = TimeSpan.FromHours(8);    // one working day
+
+    // An API must answer "401 Unauthorized", not redirect to an HTML login page.
+    options.Events.OnRedirectToLogin = context =>
+    {
+        context.Response.StatusCode = 401;
+        return context.Response.WriteAsJsonAsync(new { message = "Please sign in." });
+    };
+});
+builder.Services.AddAuthorization();
 
 // The React page runs on another port (5173), so the browser needs the API
 // to say explicitly that this origin is allowed to call it (CORS).
 builder.Services.AddCors(options =>
     options.AddDefaultPolicy(policy =>
-        policy.WithOrigins("http://localhost:5173").AllowAnyHeader().AllowAnyMethod()));
+        policy.WithOrigins("http://localhost:5173").AllowAnyHeader().AllowAnyMethod()
+              .AllowCredentials()));   // lets the browser send the login cookie
 
 var app = builder.Build();
 
 app.UseCors();
+app.UseAuthentication();   // reads the cookie and finds out who the user is
+app.UseAuthorization();    // enforces [Authorize] on the controllers
 
 // Turns database errors into a clean JSON answer instead of a crash page.
 app.Use(async (context, next) =>

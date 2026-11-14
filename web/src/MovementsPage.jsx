@@ -31,7 +31,7 @@ export default function MovementsPage({ product, setProduct, notify }) {
       <h2>Last 30 days</h2>
       <div className="tiles">
         {summary.map(s => (
-          <div className="tile" key={s.movementType}>
+          <div className={'tile ' + s.movementType.toLowerCase()} key={s.movementType}>
             <div className="tile-label">{s.movementType}</div>
             <div className="tile-value">{s.units.toLocaleString()} units</div>
             <div className="muted">{s.movements.toLocaleString()} movements</div>
@@ -61,6 +61,7 @@ export default function MovementsPage({ product, setProduct, notify }) {
         <button onClick={loadMovements}>Refresh</button>
       </div>
 
+      <div className="table-scroll">
       <table>
         <thead>
           <tr>
@@ -84,7 +85,7 @@ export default function MovementsPage({ product, setProduct, notify }) {
               <td>
                 {m.sku} - {m.productName}
               </td>
-              <td className="num">{m.quantity}</td>
+              <td className="num">{signedQuantity(m)}</td>
               <td>{m.fromLocation}</td>
               <td>{m.toLocation}</td>
               <td>{m.reference}</td>
@@ -93,6 +94,16 @@ export default function MovementsPage({ product, setProduct, notify }) {
           ))}
         </tbody>
       </table>
+      {movements.length === 0 && <p className="empty">No movement found.</p>}
+      </div>
     </section>
   )
+}
+
+// Stock coming in (only a "To" location) is shown green with +,
+// stock going out (only a "From" location) red with -, a transfer stays neutral.
+function signedQuantity(m) {
+  if (m.toLocation && !m.fromLocation) return <span className="plus">+{m.quantity}</span>
+  if (m.fromLocation && !m.toLocation) return <span className="minus">-{m.quantity}</span>
+  return m.quantity
 }

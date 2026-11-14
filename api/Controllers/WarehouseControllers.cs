@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using WarehouseApi.Data;
 using WarehouseApi.Models;
@@ -6,7 +8,9 @@ namespace WarehouseApi.Controllers;
 
 // A controller maps a URL to a C# method. The method calls the repository
 // (ADO.NET) and what it returns is sent back to the browser as JSON.
+// [Authorize] = only a signed-in user may call it; otherwise the answer is 401.
 
+[Authorize]
 [ApiController]
 [Route("api/products")]
 public class ProductsController : ControllerBase
@@ -35,11 +39,16 @@ public class ProductsController : ControllerBase
     }
 }
 
+[Authorize]
 [ApiController]
 [Route("api")]
 public class StockController : ControllerBase
 {
     private readonly StockRepository _stock;
+
+    // The signed-in staff member, read from the login cookie (not from the
+    // request body, so nobody can pretend to be someone else).
+    private int StaffId => int.Parse(User.FindFirstValue("StaffID")!);
 
     public StockController(StockRepository stock)
     {
@@ -71,10 +80,7 @@ public class StockController : ControllerBase
     [HttpPost("stock/receive")]
     public IActionResult Receive(ReceiveRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.PerformedBy))
-            return BadRequest(new { message = "Staff name is required." });
-
-        _stock.Receive(request);
+        _stock.Receive(request, StaffId);
         return Ok(new { message = "Stock received." });
     }
 
@@ -82,10 +88,7 @@ public class StockController : ControllerBase
     [HttpPost("stock/transfer")]
     public IActionResult Transfer(TransferRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.PerformedBy))
-            return BadRequest(new { message = "Staff name is required." });
-
-        _stock.Transfer(request);
+        _stock.Transfer(request, StaffId);
         return Ok(new { message = "Stock transferred." });
     }
 
@@ -93,19 +96,20 @@ public class StockController : ControllerBase
     [HttpPost("stock/adjust")]
     public IActionResult Adjust(AdjustRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.PerformedBy))
-            return BadRequest(new { message = "Staff name is required." });
-
-        _stock.Adjust(request);
+        _stock.Adjust(request, StaffId);
         return Ok(new { message = "Stock adjusted." });
     }
 }
 
+[Authorize]
 [ApiController]
 [Route("api")]
 public class OrdersController : ControllerBase
 {
     private readonly OrderRepository _orders;
+
+    // The signed-in staff member, read from the login cookie.
+    private int StaffId => int.Parse(User.FindFirstValue("StaffID")!);
 
     public OrdersController(OrderRepository orders)
     {
@@ -137,21 +141,15 @@ public class OrdersController : ControllerBase
     [HttpPost("orders")]
     public IActionResult Create(CreateOrderRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.CreatedBy))
-            return BadRequest(new { message = "Staff name is required." });
-
-        int orderId = _orders.CreateOrder(request);
+        int orderId = _orders.CreateOrder(request, StaffId);
         return Ok(new { orderId, message = $"Order {orderId} created and stock reserved." });
     }
 
     // POST /api/orders/7/ship
     [HttpPost("orders/{orderId}/ship")]
-    public IActionResult Ship(int orderId, StaffRequest request)
+    public IActionResult Ship(int orderId)
     {
-        if (string.IsNullOrWhiteSpace(request.PerformedBy))
-            return BadRequest(new { message = "Staff name is required." });
-
-        _orders.ShipOrder(orderId, request.PerformedBy);
+        _orders.ShipOrder(orderId, StaffId);
         return Ok(new { message = $"Order {orderId} shipped." });
     }
 
