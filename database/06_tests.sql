@@ -2,7 +2,7 @@
    06_tests.sql  -  Tests for the report and the defense
    Each test prints PASS or FAIL. The tests that change data run inside a
    transaction that is rolled back, so the data is left exactly as it was.
-   Test 12 (two users at once) is manual: two SSMS windows.
+   Tests 17 and 18 (two users at once) are manual: two SSMS windows.
    ===================================================================== */
 USE WarehouseDB;
 GO
@@ -154,7 +154,106 @@ BEGIN
 END;
 GO
 
-/* ---- Test 12 (manual): two users want the last units -----------------
+/* ---- Test 12: optimistic concurrency with ROWVERSION ------------------
+   A count based on an old RowVer is refused (error 50017), because the
+   row changed after it was read.                                        */
+BEGIN TRANSACTION;
+DECLARE @P INT, @L INT, @OldRv BINARY(8), @Qty INT;
+SELECT TOP (1) @P = ProductID, @L = LocationID, @OldRv = RowVer, @Qty = QtyOnHand
+FROM dbo.Stock WHERE QtyOnHand > QtyReserved + 5 ORDER BY ProductID;
+-- someone else changes the row: RowVer changes
+EXEC dbo.usp_ReceiveStock @ProductID = @P, @LocationID = @L, @Quantity = 1, @Reference = 'TEST', @StaffID = 2;
+BEGIN TRY
+    DECLARE @NewQty INT = @Qty + 3;
+    EXEC dbo.usp_AdjustStock @ProductID = @P, @LocationID = @L, @NewQuantity = @NewQty,
+         @Reason = 'Count', @StaffID = 2, @RowVersion = @OldRv;
+    PRINT 'Test 12 FAIL: a count based on an old RowVer was accepted';
+END TRY
+BEGIN CATCH
+    IF ERROR_NUMBER() = 50017 PRINT 'Test 12 PASS: ' + ERROR_MESSAGE();
+    ELSE PRINT 'Test 12 FAIL: ' + ERROR_MESSAGE();
+END CATCH;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+GO
+
+/* ---- Test 13: the application reads only through procedures ----------- */
+IF DATABASE_PRINCIPAL_ID('warehouse_app') IS NULL
+    PRINT 'Test 13 SKIPPED: run 05_security.sql first';
+ELSE
+BEGIN
+    DECLARE @Rows TABLE (ProductID INT, SKU VARCHAR(20), Name NVARCHAR(100), Category NVARCHAR(50),
+                         UnitPrice DECIMAL(10,2), ReorderLevel INT, OnHand INT, Reserved INT, Available INT);
+    DECLARE @Direct NVARCHAR(400) = N'';
+    EXECUTE AS USER = 'warehouse_app';
+    BEGIN TRY
+        DECLARE @x INT = (SELECT TOP (1) ProductID FROM dbo.Product);
+        SET @Direct = N'direct SELECT allowed';
+    END TRY
+    BEGIN CATCH
+        SET @Direct = ERROR_MESSAGE();
+    END CATCH;
+    INSERT INTO @Rows EXEC dbo.usp_GetProducts @Search = N'', @LowStockOnly = 0;
+    REVERT;
+    DECLARE @N INT = (SELECT COUNT(*) FROM @Rows);
+    IF @Direct LIKE N'%denied%' AND @N > 0
+        PRINT 'Test 13 PASS: direct SELECT denied, usp_GetProducts returns ' + CAST(@N AS VARCHAR(10)) + ' rows';
+    ELSE
+        PRINT 'Test 13 FAIL: ' + @Direct;
+END;
+GO
+
+/* ---- Test 14: dynamic data masking -------------------------------------
+   report_viewer (no UNMASK) sees masked e-mails, but a WHERE clause still
+   works on the real value: masking is not encryption.                   */
+IF DATABASE_PRINCIPAL_ID('report_viewer') IS NULL
+    PRINT 'Test 14 SKIPPED: run 05_security.sql first';
+ELSE
+BEGIN
+    DECLARE @Seen VARCHAR(100), @Found INT;
+    EXECUTE AS USER = 'report_viewer';
+    SELECT TOP (1) @Seen = Email FROM dbo.Customer ORDER BY CustomerID;
+    SELECT @Found = COUNT(*) FROM dbo.Customer WHERE Email LIKE 'customer1@%';
+    REVERT;
+    IF @Seen LIKE '%XXXX%' PRINT 'Test 14 PASS: report_viewer sees ' + @Seen
+                               + ' (yet a filter on the real value still finds ' + CAST(@Found AS VARCHAR(5)) + ' row)';
+    ELSE PRINT 'Test 14 FAIL: e-mail not masked: ' + ISNULL(@Seen, 'NULL');
+END;
+GO
+
+/* ---- Test 15: full-text search finds products by word prefix ---------- */
+DECLARE @Found TABLE (ProductID INT, SKU VARCHAR(20), Name NVARCHAR(100), Category NVARCHAR(50),
+                      UnitPrice DECIMAL(10,2), ReorderLevel INT, OnHand INT, Reserved INT, Available INT);
+INSERT INTO @Found EXEC dbo.usp_GetProducts @Search = N'dril';
+DECLARE @Hits INT = (SELECT COUNT(*) FROM @Found);
+IF @Hits > 0 AND NOT EXISTS (SELECT 1 FROM @Found WHERE Name NOT LIKE N'%Drill%')
+    PRINT 'Test 15 PASS: CONTAINS "dril*" found ' + CAST(@Hits AS VARCHAR(10)) + ' drills';
+ELSE
+    PRINT 'Test 15 FAIL: full-text search result is wrong (is population finished?)';
+GO
+
+/* ---- Test 16: the recovery model is FULL and a backup chain exists ---- */
+IF (SELECT recovery_model_desc FROM sys.databases WHERE name = DB_NAME()) = 'FULL'
+   AND EXISTS (SELECT 1 FROM msdb.dbo.backupset WHERE database_name = DB_NAME() AND type = 'D')
+   AND EXISTS (SELECT 1 FROM msdb.dbo.backupset WHERE database_name = DB_NAME() AND type = 'L')
+    PRINT 'Test 16 PASS: FULL recovery, full and log backups exist (07_backup_restore.sql)';
+ELSE
+    PRINT 'Test 16 FAIL: run 07_backup_restore.sql';
+GO
+
+/* ---- Test 17 (manual): opposite transfers do not deadlock --------------
+   Two windows, each running 600 transfers of 1 unit, one A->B and the
+   other B->A, on the same product (TRY...CATCH counting error 1205):
+
+       WHILE @i < 600 BEGIN
+           BEGIN TRY EXEC dbo.usp_TransferStock 25, 29, 82, 1, 2; END TRY
+           BEGIN CATCH IF ERROR_NUMBER() = 1205 SET @deadlocks += 1; END CATCH;
+           SET @i += 1;
+       END;
+
+   Measured on WarehouseDBCopy: before the fix 531 deadlocks in 1,500
+   rounds; after locking both rows in LocationID order, 0 in 3,000.      */
+
+/* ---- Test 18 (manual): two users want the last units -----------------
    Pick a stock row and note its available quantity, e.g. 30 available
    for product 42 in location 95:
 

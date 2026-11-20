@@ -57,6 +57,12 @@ app.Use(async (context, next) =>
         context.Response.StatusCode = 400;
         await context.Response.WriteAsJsonAsync(new { message = ex.Message });
     }
+    catch (SqlException ex) when (ex.Number == 1205)
+    {
+        // Still a deadlock victim after the retries in Db.WithDeadlockRetry.
+        context.Response.StatusCode = 409;
+        await context.Response.WriteAsJsonAsync(new { message = "The database was busy with another user. Please try again." });
+    }
     catch (SqlException ex) when (ex.Number == 547)
     {
         // 547 = a FOREIGN KEY or CHECK constraint refused the change.

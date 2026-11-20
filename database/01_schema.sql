@@ -1,11 +1,18 @@
 /* =====================================================================
    01_schema.sql  -  Warehouse Inventory & Order Fulfillment
    Creates the database, the tables, the keys and the constraints.
-   Run order: 01 -> 02 -> 03 -> 04 -> 05
+   Run order: 01 -> 02 -> 03 -> 04 -> 05 -> 06 (tests) -> 07 (backups)
+              08_tde.sql is optional.
    ===================================================================== */
 
 IF DB_ID('WarehouseDB') IS NULL
     CREATE DATABASE WarehouseDB;
+GO
+
+-- FULL recovery model (Session 09): every change stays in the log until a
+-- LOG backup copies it, so the database can be restored to any point in
+-- time. The backup chain itself is started by 07_backup_restore.sql.
+ALTER DATABASE WarehouseDB SET RECOVERY FULL;
 GO
 
 USE WarehouseDB;
@@ -89,6 +96,10 @@ CREATE TABLE dbo.Stock
     LocationID   INT NOT NULL,
     QtyOnHand    INT NOT NULL CONSTRAINT DF_Stock_OnHand   DEFAULT (0),
     QtyReserved  INT NOT NULL CONSTRAINT DF_Stock_Reserved DEFAULT (0),
+    -- ROWVERSION: SQL Server changes this 8-byte value automatically every
+    -- time the row is updated. usp_AdjustStock compares it with the value
+    -- the page showed, to detect that someone changed the row meanwhile.
+    RowVer       ROWVERSION NOT NULL,
     CONSTRAINT PK_Stock PRIMARY KEY (ProductID, LocationID),
     CONSTRAINT FK_Stock_Product  FOREIGN KEY (ProductID)  REFERENCES dbo.Product (ProductID),
     CONSTRAINT FK_Stock_Location FOREIGN KEY (LocationID) REFERENCES dbo.Location (LocationID),
@@ -137,7 +148,9 @@ CREATE TABLE dbo.Customer
 (
     CustomerID  INT IDENTITY(1,1) NOT NULL,
     Name        NVARCHAR(100)     NOT NULL,
-    Email       VARCHAR(100)      NOT NULL,
+    -- Dynamic data masking (Session 10): users without UNMASK see
+    -- cXXX@XXXX.com. The stored value is unchanged.
+    Email       VARCHAR(100)      MASKED WITH (FUNCTION = 'email()') NOT NULL,
     CONSTRAINT PK_Customer PRIMARY KEY (CustomerID),
     CONSTRAINT UQ_Customer_Email UNIQUE (Email)
 );
@@ -178,6 +191,21 @@ CREATE TABLE dbo.OrderLine
     CONSTRAINT UQ_OrderLine UNIQUE (OrderID, ProductID, LocationID),
     CONSTRAINT CK_OrderLine_Qty CHECK (Quantity > 0)
 );
+GO
+
+/* ---------- Full-text index on product names (Session 09) ------------
+   A normal index cannot find a word in the middle of a name, so
+   LIKE '%drill%' scans every row. A full-text index maps each word to the
+   rows that contain it; CONTAINS(Name, '"drill*"') uses it.
+   KEY INDEX = the unique single-column index identifying each row.
+   CHANGE_TRACKING AUTO = new and changed names are indexed in the
+   background ("population").                                            */
+IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE name = N'WarehouseFT')
+    CREATE FULLTEXT CATALOG WarehouseFT;
+GO
+CREATE FULLTEXT INDEX ON dbo.Product (Name)
+    KEY INDEX PK_Product ON WarehouseFT
+    WITH CHANGE_TRACKING AUTO;
 GO
 
 PRINT 'Schema created.';

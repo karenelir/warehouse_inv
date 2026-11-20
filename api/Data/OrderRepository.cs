@@ -16,11 +16,10 @@ public class OrderRepository
 
     public List<Customer> GetCustomers()
     {
-        const string sql = "SELECT CustomerID, Name FROM dbo.Customer ORDER BY CustomerID;";
-
         var customers = new List<Customer>();
         using SqlConnection con = _db.Open();
-        using var cmd = new SqlCommand(sql, con);
+        using var cmd = new SqlCommand("dbo.usp_GetCustomers", con);
+        cmd.CommandType = CommandType.StoredProcedure;
         using SqlDataReader reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -36,26 +35,12 @@ public class OrderRepository
     // The 100 newest orders, with number of lines and total amount.
     public List<Order> GetOrders(string? status)
     {
-        string sql = @"
-            SELECT TOP (100)
-                   o.OrderID, o.OrderDate, o.Status, c.Name, st.FullName,
-                   t.LineCount, t.Total
-            FROM dbo.CustomerOrder AS o
-            JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
-            JOIN dbo.Staff AS st ON st.StaffID = o.StaffID
-            CROSS APPLY (SELECT COUNT(*) AS LineCount,
-                                ISNULL(SUM(ol.Quantity * ol.UnitPrice), 0) AS Total
-                         FROM dbo.OrderLine AS ol
-                         WHERE ol.OrderID = o.OrderID) AS t
-            WHERE 1 = 1";
-
-        if (!string.IsNullOrEmpty(status)) sql += " AND o.Status = @Status";
-        sql += " ORDER BY o.OrderDate DESC, o.OrderID DESC;";
-
         var orders = new List<Order>();
         using SqlConnection con = _db.Open();
-        using var cmd = new SqlCommand(sql, con);
-        if (!string.IsNullOrEmpty(status)) cmd.Parameters.Add("@Status", SqlDbType.VarChar, 10).Value = status;
+        using var cmd = new SqlCommand("dbo.usp_GetOrders", con);
+        cmd.CommandType = CommandType.StoredProcedure;
+        cmd.Parameters.Add("@Status", SqlDbType.VarChar, 10).Value =
+            string.IsNullOrEmpty(status) ? DBNull.Value : status;     // NULL = all statuses
 
         using SqlDataReader reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -76,17 +61,10 @@ public class OrderRepository
 
     public List<OrderLine> GetOrderLines(int orderId)
     {
-        const string sql = @"
-            SELECT p.SKU, p.Name, l.Code, ol.Quantity, ol.UnitPrice
-            FROM dbo.OrderLine AS ol
-            JOIN dbo.Product  AS p ON p.ProductID  = ol.ProductID
-            JOIN dbo.Location AS l ON l.LocationID = ol.LocationID
-            WHERE ol.OrderID = @OrderID
-            ORDER BY p.SKU;";
-
         var lines = new List<OrderLine>();
         using SqlConnection con = _db.Open();
-        using var cmd = new SqlCommand(sql, con);
+        using var cmd = new SqlCommand("dbo.usp_GetOrderLines", con);
+        cmd.CommandType = CommandType.StoredProcedure;
         cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
 
         using SqlDataReader reader = cmd.ExecuteReader();
@@ -114,37 +92,48 @@ public class OrderRepository
         var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string linesJson = JsonSerializer.Serialize(r.Lines, jsonOptions);
 
-        using SqlConnection con = _db.Open();
-        using var cmd = new SqlCommand("dbo.usp_CreateOrder", con);
-        cmd.CommandType = CommandType.StoredProcedure;
-        cmd.Parameters.Add("@CustomerID", SqlDbType.Int).Value = r.CustomerId;
-        cmd.Parameters.Add("@LinesJson", SqlDbType.NVarChar, -1).Value = linesJson;   // -1 = NVARCHAR(MAX)
-        cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
+        int newOrderId = 0;
+        _db.WithDeadlockRetry(() =>
+        {
+            using SqlConnection con = _db.Open();
+            using var cmd = new SqlCommand("dbo.usp_CreateOrder", con);
+            cmd.CommandType = CommandType.StoredProcedure;
+            cmd.Parameters.Add("@CustomerID", SqlDbType.Int).Value = r.CustomerId;
+            cmd.Parameters.Add("@LinesJson", SqlDbType.NVarChar, -1).Value = linesJson;   // -1 = NVARCHAR(MAX)
+            cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
 
-        // OUTPUT parameter: the procedure writes the new OrderID into it.
-        SqlParameter orderId = cmd.Parameters.Add("@OrderID", SqlDbType.Int);
-        orderId.Direction = ParameterDirection.Output;
+            // OUTPUT parameter: the procedure writes the new OrderID into it.
+            SqlParameter orderId = cmd.Parameters.Add("@OrderID", SqlDbType.Int);
+            orderId.Direction = ParameterDirection.Output;
 
-        cmd.ExecuteNonQuery();
-        return (int)orderId.Value;
+            cmd.ExecuteNonQuery();
+            newOrderId = (int)orderId.Value;
+        });
+        return newOrderId;
     }
 
     public void ShipOrder(int orderId, int staffId)
     {
-        using SqlConnection con = _db.Open();
-        using var cmd = new SqlCommand("dbo.usp_ShipOrder", con);
-        cmd.CommandType = CommandType.StoredProcedure;
-        cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
-        cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
-        cmd.ExecuteNonQuery();
+        _db.WithDeadlockRetry(() =>
+        {
+            using SqlConnection con = _db.Open();
+            using var cmd = new SqlCommand("dbo.usp_ShipOrder", con);
+            cmd.CommandType = CommandType.StoredProcedure;
+            cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
+            cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
+            cmd.ExecuteNonQuery();
+        });
     }
 
     public void CancelOrder(int orderId)
     {
-        using SqlConnection con = _db.Open();
-        using var cmd = new SqlCommand("dbo.usp_CancelOrder", con);
-        cmd.CommandType = CommandType.StoredProcedure;
-        cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
-        cmd.ExecuteNonQuery();
+        _db.WithDeadlockRetry(() =>
+        {
+            using SqlConnection con = _db.Open();
+            using var cmd = new SqlCommand("dbo.usp_CancelOrder", con);
+            cmd.CommandType = CommandType.StoredProcedure;
+            cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
+            cmd.ExecuteNonQuery();
+        });
     }
 }

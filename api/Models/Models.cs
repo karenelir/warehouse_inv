@@ -30,6 +30,9 @@ public class StockRow
     public int QtyOnHand { get; set; }
     public int QtyReserved { get; set; }
     public int Available { get; set; }
+    // ROWVERSION of the stock row (8 bytes, sent to the page as Base64).
+    // The page sends it back with an adjustment: optimistic concurrency.
+    public byte[] RowVersion { get; set; } = Array.Empty<byte>();
 }
 
 public class Movement
@@ -103,6 +106,7 @@ public class AdjustRequest
     public int LocationId { get; set; }
     public int NewQuantity { get; set; }
     public string? Reason { get; set; }
+    public byte[]? RowVersion { get; set; }   // the value the page showed; null = no check
 }
 
 public class OrderLineRequest

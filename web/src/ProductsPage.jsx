@@ -261,7 +261,16 @@ function AdjustForm({ stock, run }) {
 
   function submit(e) {
     e.preventDefault()
-    run('/stock/adjust', { locationId: Number(locationId), newQuantity: Number(newQuantity), reason })
+    // Send back the RowVersion of the row as it was shown on screen. If
+    // someone changed this stock in the meantime, the database refuses the
+    // count (optimistic concurrency) and the page shows "Reload and count again".
+    const row = stock.find(s => s.locationId === Number(locationId))
+    run('/stock/adjust', {
+      locationId: Number(locationId),
+      newQuantity: Number(newQuantity),
+      reason,
+      rowVersion: row ? row.rowVersion : null,
+    })
   }
 
   return (

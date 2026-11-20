@@ -35,4 +35,25 @@ public class Db
         con.Open();
         return con;
     }
+
+    // Runs a database write and, if SQL Server chose it as a deadlock
+    // victim (error 1205), runs it again: up to 3 attempts in total.
+    // A deadlock victim's transaction is fully rolled back, so a retry is
+    // safe. The transfer procedure no longer deadlocks (it locks rows in a
+    // fixed order); this is the safety net the course recommends.
+    public void WithDeadlockRetry(Action action)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                action();
+                return;
+            }
+            catch (SqlException ex) when (ex.Number == 1205 && attempt < 3)
+            {
+                Thread.Sleep(50 * attempt);   // short pause, then try again
+            }
+        }
+    }
 }

@@ -46,16 +46,25 @@ sqlcmd -S localhost -E -C -i database\02_logic.sql
 sqlcmd -S localhost -E -C -i database\03_seed.sql
 sqlcmd -S localhost -E -C -i database\04_indexes.sql
 sqlcmd -S localhost -E -C -i database\05_security.sql -v AppPassword="<app password>" StaffPassword="<staff password>"
+sqlcmd -S localhost -E -C -i database\07_backup_restore.sql
+```
+
+Optional, encrypts the database files and backups (keep the password and the certificate files safe):
+
+```bash
+sqlcmd -S localhost -E -C -i database\08_tde.sql -v CertPassword="<certificate password>"
 ```
 
 | Script             | Purpose                                                    |
 |--------------------|------------------------------------------------------------|
-| `01_schema.sql`    | Database, tables, keys and constraints                     |
-| `02_logic.sql`     | Function, trigger and stored procedures                    |
+| `01_schema.sql`    | Database (FULL recovery), tables, keys, constraints, masking, full-text index |
+| `02_logic.sql`     | Functions, trigger, write and read stored procedures       |
 | `03_seed.sql`      | Sample data, including 300,000+ stock movements            |
 | `04_indexes.sql`   | Indexes and the key queries used to measure them           |
-| `05_security.sql`  | Application login, role, permissions and staff passwords   |
+| `05_security.sql`  | Application login, roles, permissions and staff passwords  |
 | `06_tests.sql`     | Automated checks (prints PASS / FAIL)                      |
+| `07_backup_restore.sql` | Full, differential and log backups; restore chain into `WarehouseDBCopy` |
+| `08_tde.sql`       | Optional: Transparent Data Encryption with certificate backup |
 
 `AppPassword` is the password of the SQL Server login used by the API. `StaffPassword` is the sign-in password assigned to the sample staff accounts: `maya`, `karim`, `lea`, `omar`, `nour` and `sami`.
 
@@ -122,10 +131,19 @@ The application is served at `http://localhost:5173`. Sign in with one of the st
 | `fn_HashPassword`             | Function  | SHA2-256 hash of salt and password                   |
 | `usp_SetStaffPassword`        | Procedure | Generates a new salt and stores the password hash    |
 | `usp_Login`                   | Procedure | Verifies a username and password                     |
+| `usp_GetProducts`, `usp_GetStockOfProduct`, `usp_GetLocations`, `usp_GetMovements`, `usp_GetMovementSummary`, `usp_GetCustomers`, `usp_GetOrders`, `usp_GetOrderLines` | Procedures | Every read the application makes |
 
 ### Transactions and concurrency
 
 Every procedure runs in an explicit transaction with `SET XACT_ABORT ON` and `TRY...CATCH`; any failure rolls back the whole operation and re-throws the error. Availability checks and quantity changes are performed in a single `UPDATE` statement, so concurrent requests cannot reserve or move the same units. Row creation is protected with `UPDLOCK, HOLDLOCK`, and order status transitions are conditional updates.
+
+- **Isolation level:** READ COMMITTED, stated explicitly in each modifying procedure; hot rows are protected by the techniques above.
+- **Deadlock prevention:** `usp_TransferStock` locks both stock rows in `LocationID` order before changing them. Two sessions transferring in opposite directions produced 531 deadlocks in 1,500 rounds before the fix and 0 in 3,000 after. The API also retries a write once or twice on error 1205.
+- **Optimistic concurrency:** `Stock.RowVer` is a `ROWVERSION`. The page sends back the value it displayed; `usp_AdjustStock` refuses a count (error 50017) if the row changed meanwhile.
+
+### Recovery and backups
+
+The database uses the FULL recovery model. `07_backup_restore.sql` takes a full, a differential and a log backup, restores the chain into `WarehouseDBCopy` (`NORECOVERY`, `NORECOVERY`, `RECOVERY`) and checks that the copy equals the original. Suggested plan: nightly full, 6-hourly differential, 15-minute log backups (RPO 15 minutes).
 
 ### Performance
 
@@ -134,15 +152,17 @@ Two queries run against `StockMovement`. Both are served by covering indexes.
 | Query                                    | Index                                                         | Logical reads |
 |------------------------------------------|---------------------------------------------------------------|---------------|
 | Latest movements of a product            | `IX_StockMovement_Product_Date (ProductID, MovementDate DESC)` | 4            |
-| Totals per movement type, last 30 days   | `IX_StockMovement_Date (MovementDate)`                         | 56           |
+| Totals per movement type, last 30 days   | `IX_StockMovement_Date (MovementDate)`                         | 46–56        |
 
-`04_indexes.sql` contains both queries with `SET STATISTICS IO` for before/after comparison.
+`04_indexes.sql` contains both queries with `SET STATISTICS IO` for before/after comparison. In `usp_GetMovements` the optional filters use `OPTION (RECOMPILE)`, so the product case still seeks the index (4 reads). Product names are searched with a full-text index (`CONTAINS`) instead of a non-sargable `LIKE '%...%'`.
 
 ### Security
 
-- The API connects as `warehouse_app`, which holds `SELECT` on the application tables and `EXECUTE` on the procedures and function. It has no direct `INSERT`, `UPDATE`, `DELETE` or DDL rights.
+- The API connects as `warehouse_app`, which holds only `EXECUTE` on the read and write procedures. It has no `SELECT`, `INSERT`, `UPDATE`, `DELETE` or DDL rights on any table; the procedures reach the tables through ownership chaining.
 - All user input is passed as `SqlParameter` values.
-- Staff passwords are stored only as a SHA2-256 hash with a per-user random salt. The application role has column-level `SELECT` on `Staff (StaffID, FullName)` and cannot read the salt or hash; verification is done by `usp_Login`.
+- Staff passwords are stored only as a SHA2-256 hash with a per-user random salt; `DENY SELECT` on the salt and hash columns keeps them closed even if a grant is added later. Verification is done by `usp_Login`.
+- `Customer.Email` is masked with `email()`. The reporting role `warehouse_report_role` (demo user `report_viewer`) reads the tables but sees `cXXX@XXXX.com`.
+- Optional TDE (`08_tde.sql`) encrypts the data, log and backup files.
 - The API issues an HttpOnly authentication cookie on sign-in. All data endpoints require it, and the staff identity recorded on writes is taken from the cookie, not from the request body.
 - No credentials are stored in source code or configuration files.
 
@@ -176,7 +196,7 @@ All endpoints except `/api/auth/login` and `/api/auth/logout` require authentica
 sqlcmd -S localhost -E -C -i database\06_tests.sql
 ```
 
-The script verifies ledger consistency, the read-only trigger, all-or-nothing reservation, single shipment, protection of reserved stock, the non-negative stock constraint, sign-in (correct, wrong and injected credentials, inactive account) and the application role's lack of access to password hashes. It also documents a two-session concurrency test.
+The script verifies ledger consistency, the read-only trigger, all-or-nothing reservation, single shipment, protection of reserved stock, the non-negative stock constraint, sign-in (correct, wrong and injected credentials, inactive account) the application role's lack of access to password hashes, optimistic concurrency (stale `RowVer`), procedures-only access, data masking, full-text search and the backup chain. Two concurrency tests (opposite transfers, last units) are documented as manual tests.
 
 ## Project structure
 

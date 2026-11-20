@@ -55,6 +55,7 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;   -- explicit: the default, chosen on purpose
 
     IF @Quantity IS NULL OR @Quantity <= 0
         THROW 50010, 'Quantity must be greater than zero.', 1;
@@ -99,6 +100,7 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;   -- explicit: the default, chosen on purpose
 
     IF @Quantity IS NULL OR @Quantity <= 0
         THROW 50010, 'Quantity must be greater than zero.', 1;
@@ -107,6 +109,22 @@ BEGIN
 
     BEGIN TRY
         BEGIN TRANSACTION;
+
+        -- Step 0: deadlock prevention ("same order everywhere", Session 06).
+        -- Without it, a transfer A->B and a transfer B->A running together
+        -- each lock their source row and wait for the other's: error 1205
+        -- (measured: 60 deadlocks in 600 rounds). Both rows are now locked
+        -- first, always the lower LocationID first, so the second transfer
+        -- simply waits. HOLDLOCK also locks the gap if the row is missing.
+        DECLARE @FirstLoc  INT = CASE WHEN @FromLocationID < @ToLocationID THEN @FromLocationID ELSE @ToLocationID END;
+        DECLARE @SecondLoc INT = CASE WHEN @FromLocationID < @ToLocationID THEN @ToLocationID ELSE @FromLocationID END;
+        DECLARE @Locked INT;
+
+        SELECT @Locked = QtyOnHand FROM dbo.Stock WITH (UPDLOCK, HOLDLOCK)
+        WHERE ProductID = @ProductID AND LocationID = @FirstLoc;
+
+        SELECT @Locked = QtyOnHand FROM dbo.Stock WITH (UPDLOCK, HOLDLOCK)
+        WHERE ProductID = @ProductID AND LocationID = @SecondLoc;
 
         -- Step 1: take out. The check and the change are ONE statement, so
         -- two users cannot both take the same units. Reserved units cannot be moved.
@@ -145,17 +163,25 @@ GO
    PROCEDURE  usp_AdjustStock
    After a physical count: staff types the quantity really on the shelf.
    The procedure computes the difference and records it as an ADJUST.
+
+   Optimistic concurrency (ROWVERSION, Session 06 fix 3):
+   the page sends the RowVer it showed next to the quantity. If someone
+   changed that stock row in the meantime, RowVer is different, 0 rows are
+   updated and the count is refused instead of silently overwriting the
+   other change. @RowVersion NULL = no check (used by scripts).
    --------------------------------------------------------------------- */
 CREATE OR ALTER PROCEDURE dbo.usp_AdjustStock
     @ProductID   INT,
     @LocationID  INT,
     @NewQuantity INT,
     @Reason      VARCHAR(40),
-    @StaffID INT
+    @StaffID     INT,
+    @RowVersion  BINARY(8) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;   -- explicit: the default, chosen on purpose
 
     IF @NewQuantity IS NULL OR @NewQuantity < 0
         THROW 50013, 'The counted quantity cannot be negative.', 1;
@@ -180,7 +206,11 @@ BEGIN
 
         UPDATE dbo.Stock
         SET QtyOnHand = @NewQuantity
-        WHERE ProductID = @ProductID AND LocationID = @LocationID;
+        WHERE ProductID = @ProductID AND LocationID = @LocationID
+          AND (@RowVersion IS NULL OR RowVer = @RowVersion);
+
+        IF @@ROWCOUNT = 0
+            THROW 50017, 'This stock changed since you loaded it. Reload and count again.', 1;
 
         -- An increase is written as "To", a decrease as "From".
         INSERT INTO dbo.StockMovement (ProductID, MovementType, Quantity, FromLocationID, ToLocationID, Reference, StaffID)
@@ -215,6 +245,7 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;   -- explicit: the default, chosen on purpose
 
     -- Read the JSON into a table variable. Same product+location twice = one line.
     DECLARE @Lines TABLE
@@ -288,6 +319,7 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;   -- explicit: the default, chosen on purpose
 
     BEGIN TRY
         BEGIN TRANSACTION;
@@ -334,6 +366,7 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;   -- explicit: the default, chosen on purpose
 
     BEGIN TRY
         BEGIN TRANSACTION;
@@ -425,6 +458,176 @@ BEGIN
     WHERE Username = @Username
       AND IsActive = 1
       AND PasswordHash = dbo.fn_HashPassword(@Password, PasswordSalt);
+END;
+GO
+
+/* =====================================================================
+   READ PROCEDURES
+   The application reads only through these procedures (Session 10:
+   "the app runs procedures only"). Its login has EXECUTE on them and no
+   SELECT on any table; ownership chaining lets each procedure read the
+   tables it needs, and nothing else.
+   ===================================================================== */
+
+/* ---------------------------------------------------------------------
+   usp_GetProducts: product list with stock totals.
+   Name search uses the FULL-TEXT index (Session 09): CONTAINS finds the
+   word prefix "drill*" through an index, where LIKE '%drill%' had to
+   scan every row (non-sargable). SKU search stays a LIKE 'prefix%',
+   which can seek. Two branches, because CONTAINS refuses an empty term.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER PROCEDURE dbo.usp_GetProducts
+    @Search       NVARCHAR(100) = N'',
+    @LowStockOnly BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF @Search IS NULL OR LTRIM(@Search) = N''
+    BEGIN
+        SELECT TOP (200)
+               p.ProductID, p.SKU, p.Name, c.Name AS Category, p.UnitPrice, p.ReorderLevel,
+               ISNULL(s.OnHand, 0) AS OnHand, ISNULL(s.Reserved, 0) AS Reserved,
+               dbo.fn_AvailableQty(p.ProductID) AS Available
+        FROM dbo.Product AS p
+        JOIN dbo.Category AS c ON c.CategoryID = p.CategoryID
+        LEFT JOIN (SELECT ProductID, SUM(QtyOnHand) AS OnHand, SUM(QtyReserved) AS Reserved
+                   FROM dbo.Stock GROUP BY ProductID) AS s ON s.ProductID = p.ProductID
+        WHERE p.IsActive = 1
+          AND (@LowStockOnly = 0 OR dbo.fn_AvailableQty(p.ProductID) < p.ReorderLevel)
+        ORDER BY p.SKU;
+        RETURN;
+    END;
+
+    -- "drill" becomes the prefix term "drill*"; double quotes are removed
+    -- so the user's text can never change the full-text query syntax.
+    DECLARE @Term NVARCHAR(210) = N'"' + REPLACE(LTRIM(RTRIM(@Search)), N'"', N'') + N'*"';
+
+    SELECT TOP (200)
+           p.ProductID, p.SKU, p.Name, c.Name AS Category, p.UnitPrice, p.ReorderLevel,
+           ISNULL(s.OnHand, 0) AS OnHand, ISNULL(s.Reserved, 0) AS Reserved,
+           dbo.fn_AvailableQty(p.ProductID) AS Available
+    FROM dbo.Product AS p
+    JOIN dbo.Category AS c ON c.CategoryID = p.CategoryID
+    LEFT JOIN (SELECT ProductID, SUM(QtyOnHand) AS OnHand, SUM(QtyReserved) AS Reserved
+               FROM dbo.Stock GROUP BY ProductID) AS s ON s.ProductID = p.ProductID
+    WHERE p.IsActive = 1
+      AND (CONTAINS(p.Name, @Term) OR p.SKU LIKE @Search + N'%')
+      AND (@LowStockOnly = 0 OR dbo.fn_AvailableQty(p.ProductID) < p.ReorderLevel)
+    ORDER BY p.SKU;
+END;
+GO
+
+/* usp_GetStockOfProduct: stock per location, with the RowVer the page
+   sends back when adjusting (optimistic concurrency). */
+CREATE OR ALTER PROCEDURE dbo.usp_GetStockOfProduct
+    @ProductID INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT s.ProductID, s.LocationID, l.Code,
+           s.QtyOnHand, s.QtyReserved, s.QtyOnHand - s.QtyReserved AS Available,
+           s.RowVer
+    FROM dbo.Stock AS s
+    JOIN dbo.Location AS l ON l.LocationID = s.LocationID
+    WHERE s.ProductID = @ProductID
+    ORDER BY l.Code;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.usp_GetLocations
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT LocationID, Code, Zone FROM dbo.Location ORDER BY Code;
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   usp_GetMovements: KEY QUERY Q1, the 50 newest movements, optionally of
+   one product and/or one type. The optional filters are written as
+   (@p IS NULL OR col = @p). Such a "catch-all" WHERE normally gets one
+   plan for every case, which cannot seek. OPTION (RECOMPILE) builds the
+   plan with the actual values, so the product case still uses an Index
+   Seek on IX_StockMovement_Product_Date.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER PROCEDURE dbo.usp_GetMovements
+    @ProductID INT = NULL,
+    @Type      VARCHAR(10) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT TOP (50)
+           m.MovementID, m.MovementDate, m.MovementType, m.Quantity,
+           p.SKU, p.Name, lf.Code AS FromLocation, lt.Code AS ToLocation,
+           m.Reference, st.FullName
+    FROM dbo.StockMovement AS m
+    JOIN dbo.Product AS p ON p.ProductID = m.ProductID
+    JOIN dbo.Staff AS st ON st.StaffID = m.StaffID
+    LEFT JOIN dbo.Location AS lf ON lf.LocationID = m.FromLocationID
+    LEFT JOIN dbo.Location AS lt ON lt.LocationID = m.ToLocationID
+    WHERE (@ProductID IS NULL OR m.ProductID = @ProductID)
+      AND (@Type IS NULL OR m.MovementType = @Type)
+    ORDER BY m.MovementDate DESC
+    OPTION (RECOMPILE);
+END;
+GO
+
+/* usp_GetMovementSummary: KEY QUERY Q2, totals per type for the last @Days days. */
+CREATE OR ALTER PROCEDURE dbo.usp_GetMovementSummary
+    @Days INT = 30
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT m.MovementType, COUNT(*) AS Movements, SUM(m.Quantity) AS Units
+    FROM dbo.StockMovement AS m
+    WHERE m.MovementDate >= DATEADD(DAY, -@Days, SYSDATETIME())
+    GROUP BY m.MovementType
+    ORDER BY m.MovementType;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.usp_GetCustomers
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT CustomerID, Name FROM dbo.Customer ORDER BY CustomerID;
+END;
+GO
+
+/* usp_GetOrders: the 100 newest orders, optionally of one status. */
+CREATE OR ALTER PROCEDURE dbo.usp_GetOrders
+    @Status VARCHAR(10) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT TOP (100)
+           o.OrderID, o.OrderDate, o.Status, c.Name, st.FullName,
+           t.LineCount, t.Total
+    FROM dbo.CustomerOrder AS o
+    JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
+    JOIN dbo.Staff AS st ON st.StaffID = o.StaffID
+    CROSS APPLY (SELECT COUNT(*) AS LineCount,
+                        ISNULL(SUM(ol.Quantity * ol.UnitPrice), 0) AS Total
+                 FROM dbo.OrderLine AS ol
+                 WHERE ol.OrderID = o.OrderID) AS t
+    WHERE (@Status IS NULL OR o.Status = @Status)
+    ORDER BY o.OrderDate DESC, o.OrderID DESC
+    OPTION (RECOMPILE);
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.usp_GetOrderLines
+    @OrderID INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT p.SKU, p.Name, l.Code, ol.Quantity, ol.UnitPrice
+    FROM dbo.OrderLine AS ol
+    JOIN dbo.Product  AS p ON p.ProductID  = ol.ProductID
+    JOIN dbo.Location AS l ON l.LocationID = ol.LocationID
+    WHERE ol.OrderID = @OrderID
+    ORDER BY p.SKU;
 END;
 GO
 
