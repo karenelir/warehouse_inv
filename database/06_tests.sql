@@ -3,6 +3,7 @@
    Each test prints PASS or FAIL. The tests that change data run inside a
    transaction that is rolled back, so the data is left exactly as it was.
    Tests 17 and 18 (two users at once) are manual: two SSMS windows.
+   Test 19 (cancellation audit) is automatic again.
    ===================================================================== */
 USE WarehouseDB;
 GO
@@ -280,5 +281,22 @@ GO
 
    Window 2 had to wait for the lock, then re-checked the quantity and was
    refused. The 30 units were sold once, not twice.
-   (Clean up: EXEC dbo.usp_CancelOrder <the order id of window 1>;)
+   (Clean up: EXEC dbo.usp_CancelOrder <the order id of window 1>, 2;)
    --------------------------------------------------------------------- */
+
+/* ---- Test 19: a cancellation records who cancelled ------------------- */
+BEGIN TRANSACTION;
+DECLARE @OrderID INT = (SELECT TOP (1) OrderID FROM dbo.CustomerOrder WHERE Status = 'RESERVED');
+DECLARE @By INT;
+EXEC dbo.usp_CancelOrder @OrderID = @OrderID, @StaffID = 3;
+SELECT @By = CancelledBy FROM dbo.CustomerOrder WHERE OrderID = @OrderID;
+BEGIN TRY
+    UPDATE dbo.CustomerOrder SET CancelledBy = 3 WHERE Status = 'SHIPPED';   -- must be refused
+    PRINT 'Test 19 FAIL: a shipped order got a canceller';
+END TRY
+BEGIN CATCH
+    IF @By = 3 PRINT 'Test 19 PASS: CancelledBy = staff 3; a shipped order cannot have a canceller';
+    ELSE       PRINT 'Test 19 FAIL: CancelledBy was not recorded';
+END CATCH;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+GO

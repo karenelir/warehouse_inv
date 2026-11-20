@@ -209,7 +209,7 @@ BEGIN
                              @StaffID = 2, @OrderID = @OrderID OUTPUT;
 
     IF @i <= 25      EXEC dbo.usp_ShipOrder   @OrderID = @OrderID, @StaffID = 3;
-    ELSE IF @i <= 30 EXEC dbo.usp_CancelOrder @OrderID = @OrderID;
+    ELSE IF @i <= 30 EXEC dbo.usp_CancelOrder @OrderID = @OrderID, @StaffID = 4;
 
     SET @i += 1;
 END;

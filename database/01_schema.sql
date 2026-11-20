@@ -166,10 +166,16 @@ CREATE TABLE dbo.CustomerOrder
     OrderDate   DATETIME2(0)  NOT NULL CONSTRAINT DF_Order_Date   DEFAULT (SYSDATETIME()),
     Status      VARCHAR(10)   NOT NULL CONSTRAINT DF_Order_Status DEFAULT ('RESERVED'),
     StaffID     INT           NOT NULL,   -- who created the order
+    -- Audit: who cancelled the order (set by usp_CancelOrder). Shipping is
+    -- already audited by the PICK movements, which carry the StaffID.
+    CancelledBy INT           NULL,
     CONSTRAINT PK_CustomerOrder PRIMARY KEY (OrderID),
-    CONSTRAINT FK_Order_Staff    FOREIGN KEY (StaffID)    REFERENCES dbo.Staff (StaffID),
-    CONSTRAINT FK_Order_Customer FOREIGN KEY (CustomerID) REFERENCES dbo.Customer (CustomerID),
-    CONSTRAINT CK_Order_Status CHECK (Status IN ('RESERVED','SHIPPED','CANCELLED'))
+    CONSTRAINT FK_Order_Staff       FOREIGN KEY (StaffID)     REFERENCES dbo.Staff (StaffID),
+    CONSTRAINT FK_Order_CancelledBy FOREIGN KEY (CancelledBy) REFERENCES dbo.Staff (StaffID),
+    CONSTRAINT FK_Order_Customer    FOREIGN KEY (CustomerID)  REFERENCES dbo.Customer (CustomerID),
+    CONSTRAINT CK_Order_Status CHECK (Status IN ('RESERVED','SHIPPED','CANCELLED')),
+    -- Only a cancelled order can have a canceller.
+    CONSTRAINT CK_Order_CancelledBy CHECK (CancelledBy IS NULL OR Status = 'CANCELLED')
 );
 
 /* ---------- OrderLine -----------------------------------------------

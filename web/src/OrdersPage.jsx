@@ -202,7 +202,10 @@ function OrderRows({ order, isOpen, lines, toggleLines, changeOrder }) {
                 {l.quantity} x {l.sku} - {l.productName} from {l.locationCode} at {l.unitPrice.toFixed(2)}
               </div>
             ))}
-            <div className="muted">Created by {order.createdBy}</div>
+            <div className="muted">
+              Created by {order.createdBy}
+              {order.cancelledBy && <> · Cancelled by {order.cancelledBy}</>}
+            </div>
           </td>
         </tr>
       )}

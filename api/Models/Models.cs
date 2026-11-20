@@ -71,6 +71,7 @@ public class Order
     public string CreatedBy { get; set; } = "";
     public int LineCount { get; set; }
     public decimal Total { get; set; }
+    public string? CancelledBy { get; set; }   // null unless the order was cancelled
 }
 
 public class OrderLine

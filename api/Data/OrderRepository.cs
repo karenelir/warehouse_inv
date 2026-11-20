@@ -53,7 +53,8 @@ public class OrderRepository
                 CustomerName = reader.GetString(3),
                 CreatedBy = reader.GetString(4),
                 LineCount = reader.GetInt32(5),
-                Total = reader.GetDecimal(6)
+                Total = reader.GetDecimal(6),
+                CancelledBy = reader.IsDBNull(7) ? null : reader.GetString(7)
             });
         }
         return orders;
@@ -125,7 +126,7 @@ public class OrderRepository
         });
     }
 
-    public void CancelOrder(int orderId)
+    public void CancelOrder(int orderId, int staffId)
     {
         _db.WithDeadlockRetry(() =>
         {
@@ -133,6 +134,7 @@ public class OrderRepository
             using var cmd = new SqlCommand("dbo.usp_CancelOrder", con);
             cmd.CommandType = CommandType.StoredProcedure;
             cmd.Parameters.Add("@OrderID", SqlDbType.Int).Value = orderId;
+            cmd.Parameters.Add("@StaffID", SqlDbType.Int).Value = staffId;
             cmd.ExecuteNonQuery();
         });
     }

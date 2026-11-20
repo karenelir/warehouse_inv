@@ -358,10 +358,12 @@ GO
 
 /* ---------------------------------------------------------------------
    PROCEDURE  usp_CancelOrder
-   Releases the reservation. No movement: nothing physically moved.
+   Releases the reservation. No movement: nothing physically moved, so the
+   person who cancelled is recorded on the order itself (CancelledBy).
    --------------------------------------------------------------------- */
 CREATE OR ALTER PROCEDURE dbo.usp_CancelOrder
-    @OrderID INT
+    @OrderID INT,
+    @StaffID INT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -372,7 +374,8 @@ BEGIN
         BEGIN TRANSACTION;
 
         UPDATE dbo.CustomerOrder
-        SET Status = 'CANCELLED'
+        SET Status = 'CANCELLED',
+            CancelledBy = @StaffID
         WHERE OrderID = @OrderID AND Status = 'RESERVED';
 
         IF @@ROWCOUNT = 0
@@ -603,10 +606,11 @@ BEGIN
     SET NOCOUNT ON;
     SELECT TOP (100)
            o.OrderID, o.OrderDate, o.Status, c.Name, st.FullName,
-           t.LineCount, t.Total
+           t.LineCount, t.Total, cb.FullName AS CancelledBy
     FROM dbo.CustomerOrder AS o
     JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
     JOIN dbo.Staff AS st ON st.StaffID = o.StaffID
+    LEFT JOIN dbo.Staff AS cb ON cb.StaffID = o.CancelledBy   -- NULL unless cancelled
     CROSS APPLY (SELECT COUNT(*) AS LineCount,
                         ISNULL(SUM(ol.Quantity * ol.UnitPrice), 0) AS Total
                  FROM dbo.OrderLine AS ol

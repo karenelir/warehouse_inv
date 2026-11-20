@@ -157,7 +157,7 @@ public class OrdersController : ControllerBase
     [HttpPost("orders/{orderId}/cancel")]
     public IActionResult Cancel(int orderId)
     {
-        _orders.CancelOrder(orderId);
+        _orders.CancelOrder(orderId, StaffId);
         return Ok(new { message = $"Order {orderId} cancelled, reservation released." });
     }
 }
