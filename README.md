@@ -4,6 +4,10 @@ A three-tier inventory management system built on SQL Server, an ASP.NET Core We
 
 GIN401 Advanced Databases, lab project.
 
+## Presentation
+
+**[Open the presentation](https://claude.ai/artifact/6XtYskDr3qAMRJQ6SUJghS)**: an interactive slide deck with a recorded, step-by-step [demo of the app](https://claude.ai/artifact/6XtYskDr3qAMRJQ6SUJghS#demo).
+
 ## Architecture
 
 ```
